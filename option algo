@@ -1,0 +1,223 @@
+# streamlit_orderbook_sim.py
+"""
+Streamlit Toy Simulation: Algo liquidity provider in an illiquid option market.
+
+What it demonstrates (educational only):
+- An algorithm posts wide quotes (algo_bid, algo_ask).
+- A human places an aggressive buy order above the algo bid.
+- The algo "chases" by moving its bid upward in steps.
+- If the displayed mid-price reaches a trigger (e.g., 20% above fair),
+  the algo posts an aggressive sell (flip) and may sell to the human,
+  then resets its quotes to the original wide spread.
+- All behavior is simulated locally for visualization / detection learning.
+
+IMPORTANT: This is for educational analysis only. Do NOT use this to manipulate
+real markets. Manipulative behaviours (spoofing/layering) may be illegal.
+"""
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+import plotly.graph_objects as go
+from datetime import datetime
+
+st.set_page_config(page_title="Toy Orderbook Algo Simulation", layout="wide")
+
+# --- Header / Info ---
+st.title("🔬 Toy Simulation — Algo Liquidity Provider in an Illiquid Option Market")
+st.markdown(
+    """
+**Purpose:** Educational simulation only. Visualize how an algorithm that posts wide quotes
+can appear to "chase" a human order and then flip to sell at a higher price.  
+**Not connected to any real market.** Use for understanding / research / detection only.
+"""
+)
+
+with st.expander("Ethics & Warning (click)"):
+    st.markdown(
+        """
+- This app is intentionally offline and cannot execute any trades.
+- Real-world market manipulation is illegal in many jurisdictions.
+- If your goal is *defensive* (detecting manipulative patterns), this tool can help study signals.
+"""
+    )
+
+# --- Sidebar: Simulation parameters ---
+st.sidebar.header("Simulation Parameters")
+
+fair_price = st.sidebar.number_input("Fair price (assumed)", min_value=0.01, value=40.0, step=1.0, format="%.2f")
+algo_bid_initial = st.sidebar.number_input("Algo initial BID", min_value=0.0, value=20.0, step=1.0, format="%.2f")
+algo_ask_initial = st.sidebar.number_input("Algo initial ASK", min_value=0.0, value=100.0, step=1.0, format="%.2f")
+human_entry_price = st.sidebar.number_input("Human buy order price", min_value=0.0, value=21.0, step=0.5, format="%.2f")
+midstep = st.sidebar.number_input("Algo bid step when reacting", min_value=0.01, value=1.0, step=0.1, format="%.2f")
+trigger_pct = st.sidebar.slider("Trigger: % above fair price to flip (e.g. 20)", min_value=1, max_value=200, value=20)
+trigger_multiplier = 1.0 + (trigger_pct / 100.0)
+human_max_multiplier = st.sidebar.slider("Human max willing multiple of fair price", min_value=1.0, max_value=3.0, value=1.5, step=0.05)
+n_steps = st.sidebar.slider("Simulation steps (time points)", min_value=5, max_value=200, value=40, step=1)
+
+run_button = st.sidebar.button("Run Simulation")
+
+# --- Core simulation function ---
+def run_simulation(
+    fair_price,
+    algo_bid_initial,
+    algo_ask_initial,
+    human_entry_price,
+    midstep,
+    trigger_multiplier,
+    human_max_multiplier,
+    n_steps,
+):
+    time = np.arange(n_steps)
+    algo_bid = algo_bid_initial
+    algo_ask = algo_ask_initial
+    max_algo_bid = fair_price  # cap: toy rule
+
+    human_active = True
+    human_has_position = False
+    human_position_price = None
+    human_max_willing = fair_price * human_max_multiplier
+
+    mid_prices = []
+    bids = []
+    asks = []
+    events = []  # list of (t, text)
+
+    for t in time:
+        # record quotes & mid
+        bids.append(algo_bid)
+        asks.append(algo_ask)
+        mid = (algo_bid + algo_ask) / 2.0
+        mid_prices.append(mid)
+
+        # human posts at t == 1 (if within length)
+        if t == 1:
+            events.append((t, f"Human posts BUY @ {human_entry_price:.2f}"))
+
+        # Algo reacts if human is active and human_entry_price > algo_bid
+        if human_active and human_entry_price > algo_bid:
+            new_bid = min(algo_bid + midstep, max_algo_bid)
+            if new_bid != algo_bid:
+                algo_bid = new_bid
+                events.append((t, f"Algo raises BID -> {algo_bid:.2f}"))
+
+        # Recompute mid and check trigger for aggressive sell
+        mid = (algo_bid + algo_ask) / 2.0
+        if mid >= fair_price * trigger_multiplier and human_active:
+            sell_price = fair_price * trigger_multiplier
+            # If human still willing, trade happens in toy model
+            if sell_price <= human_max_willing:
+                human_has_position = True
+                human_position_price = sell_price
+                human_active = False
+                events.append((t, f"Algo SELLS to human @ {sell_price:.2f} (mid {mid:.2f})"))
+                # Algo resets quotes
+                algo_bid = algo_bid_initial
+                algo_ask = algo_ask_initial
+                events.append((t, f"Algo resets to BID {algo_bid:.2f} / ASK {algo_ask:.2f}"))
+                # record reset in arrays on next iteration naturally
+
+    # Build dataframe
+    df = pd.DataFrame({
+        "time": time,
+        "algo_bid": bids,
+        "algo_ask": asks,
+        "mid_price": mid_prices
+    })
+
+    meta = {
+        "human_has_position": human_has_position,
+        "human_position_price": human_position_price,
+        "events": events
+    }
+    return df, meta
+
+# --- Run on click or default once (for preview) ---
+if run_button:
+    df, meta = run_simulation(
+        fair_price,
+        algo_bid_initial,
+        algo_ask_initial,
+        human_entry_price,
+        midstep,
+        trigger_multiplier,
+        human_max_multiplier,
+        n_steps,
+    )
+
+    # --- Visuals ---
+    st.subheader("Simulation Result")
+    col1, col2 = st.columns([2, 1])
+
+    with col1:
+        # Plot mid, bid, ask, fair price, trigger line
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=df['time'], y=df['mid_price'],
+                                 mode='lines+markers', name='mid_price'))
+        fig.add_trace(go.Scatter(x=df['time'], y=df['algo_bid'],
+                                 mode='lines+markers', name='algo_bid', line=dict(dash='dash')))
+        fig.add_trace(go.Scatter(x=df['time'], y=df['algo_ask'],
+                                 mode='lines+markers', name='algo_ask', line=dict(dash='dash')))
+        fig.add_hline(y=fair_price, line_dash="dot", annotation_text=f"Fair price = {fair_price:.2f}", annotation_position="bottom right")
+        trigger_value = fair_price * trigger_multiplier
+        fig.add_hline(y=trigger_value, line_dash="dot", line_color="red",
+                      annotation_text=f"Trigger = {trigger_value:.2f} ({trigger_pct}% above fair)", annotation_position="top right")
+
+        # add event annotations
+        for (t, text) in meta['events']:
+            y_val = df.loc[df['time'] == t, 'mid_price'].values
+            if len(y_val) > 0:
+                fig.add_trace(go.Scatter(x=[t], y=[y_val[0]],
+                                         mode='markers+text', name='event', text=[text],
+                                         textposition='top right', marker=dict(size=10, symbol='diamond')))
+
+        fig.update_layout(
+            title="Displayed Quotes & Mid-price Over Time (toy simulation)",
+            xaxis_title="Time step",
+            yaxis_title="Price",
+            height=500,
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+        # show dataframe (small)
+        st.markdown("**Quotes over time (first / last rows)**")
+        st.dataframe(pd.concat([df.head(5), df.tail(5)]))
+
+    with col2:
+        st.markdown("### Events log")
+        if len(meta['events']) == 0:
+            st.write("No notable events recorded.")
+        else:
+            for t, text in meta['events']:
+                st.write(f"- t={t}: {text}")
+
+        st.markdown("### Result")
+        if meta['human_has_position']:
+            st.success(f"HUMAN BOUGHT @ {meta['human_position_price']:.2f} (toy).")
+            loss_vs_fair = meta['human_position_price'] - fair_price
+            st.write(f"Difference vs fair price: {loss_vs_fair:.2f}")
+        else:
+            st.info("No executed trade in this simulation (toy).")
+
+    st.markdown("---")
+    st.caption(f"Simulation run at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} — educational only")
+
+else:
+    st.info("Adjust parameters in the sidebar and click **Run Simulation** to start the toy simulation.")
+
+# --- Optional: download CSV of the last run (if present) ---
+if 'df' in locals():
+    csv = df.to_csv(index=False).encode('utf-8')
+    st.download_button(
+        label="Download last simulation data (CSV)",
+        data=csv,
+        file_name="toy_orderbook_simulation.csv",
+        mime="text/csv"
+    )
+
+# --- Footer ---
+st.markdown("---")
+st.markdown(
+    "Notes: This toy model uses simplified, discrete rules to illustrate quote movement and a flip-to-sell event. "
+    "It purposefully omits many real-world mechanics (matching engines, order sizes, partial fills, cancellations, time priority)."
+)
